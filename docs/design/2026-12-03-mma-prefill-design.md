@@ -82,6 +82,24 @@ at M=512 (`mm_tc` spike, one program, same inputs): `wmma` 9.89 ms (9.66 - 10.70
 The spike runs the launches back to back, so its `wmma` time is lower than the 10.9 ms in the Nsight trace in
 section 2. Only numbers from the same program are compared.
 
+**Phase 1 result (2026-12-03, done; gate passed).** The tensor core attention (`src/attention_mma.cu`, used with
+`--prefill-matmul wmma`) takes 1.39 ms for the 30 layers at 512 tokens in the spike, against 11.38 ms. In the
+model, prefill at 512 tokens went from 25.63 to 15.45 ms (median of 7 alternated rounds). Whole-model check against
+PyTorch: top-1 493 of 497 positions (492 before), largest logit difference 0.79 (0.79 before). The protocol run of
+`compare_llamacpp.py --mini-wmma` against llama.cpp BF16 (median of 7 rounds, tok/s, min - max in brackets):
+
+| Tokens | MiniInfer wmma | llama.cpp BF16 |
+|---|---|---|
+| 32 | 4255 (4222 - 4290) | 3478 (2616 - 3809) |
+| 128 | 15059 (14747 - 15094) | 13343 (12118 - 14194) |
+| 512 | 33312 (33139 - 33355) | 22828 (20022 - 25859) |
+| 1024 | 33975 (33333 - 34031) | 22906 (20579 - 24902) |
+
+The primary criterion of section 7 is met: at every length the ranges do not overlap. Phase 2 is skipped. Limits of
+this claim: one laptop GPU, one small model, one llama.cpp build; MiniInfer's wmma mode rounds Q, K, V, softmax
+weights and activations to bf16, and I did not check what llama.cpp rounds internally. Raw output is not in the
+repository.
+
 | Phase | Work | Done when |
 |---|---|---|
 | 0 | Reproduce the baseline, measure a cuBLAS bf16 GEMM at the model's shapes | **done**, numbers above |
