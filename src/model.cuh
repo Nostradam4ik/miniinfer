@@ -5,6 +5,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include "attention_mma.h"
 #include "lowp.cuh"
 #include "ops.cuh"
 #include "tensor.cuh"
@@ -169,8 +170,14 @@ inline Tensor decoder_layer_cached(const Tensor& x, const LW& w, const ModelConf
     Tensor qkv = rmsnorm_matmul(x, w.in_norm, c.rms_norm_eps, w.wqkv, large);
     Tensor q = rope_qkv_to_cache(qkv, c.num_heads, c.num_kv_heads, c.head_dim, c.rope_theta, pos_offset, cache.k[layer],
                                  cache.v[layer], d_pos);
+    // With the tensor core matmul the prefill also uses the tensor core attention (both round to bf16).
+    const bool mma_attention =
+        large == MatmulKind::Wmma &&
+        attention_mma_supported(q.dim(0), c.num_heads, c.num_kv_heads, c.head_dim, d_pos != nullptr);
     Tensor ctx =
-        attention(q, cache.k[layer], cache.v[layer], c.num_heads, c.num_kv_heads, c.head_dim, pos_offset, d_pos);
+        mma_attention
+            ? attention_mma(q, cache.k[layer], cache.v[layer], c.num_heads, c.num_kv_heads, c.head_dim, pos_offset)
+            : attention(q, cache.k[layer], cache.v[layer], c.num_heads, c.num_kv_heads, c.head_dim, pos_offset, d_pos);
     Tensor x1 = matmul_residual(ctx, w.wo, x, large);
     Tensor act = rmsnorm_gate_up(x1, w.post_norm, c.rms_norm_eps, w.w_gate, w.w_up, large);
     return matmul_residual(act, w.w_down, x1, large);
