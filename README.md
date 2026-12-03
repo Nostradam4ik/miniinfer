@@ -42,6 +42,8 @@ flowchart TD
 - **Memory:** a small `Tensor` type, a pooled GPU allocator and an arena for CUDA Graph buffers.
 - **Matmul:** naive, shared-memory tiled and 4x4 register-tiled kernels (benchmarked against cuBLAS), a
   bandwidth-oriented GEMV for decoding (M <= 4) and an opt-in WMMA kernel on tensor cores for prefill.
+- **Attention:** a scalar kernel with the scores in shared memory (decoding and the default prefill) and an opt-in
+  flash-style kernel on tensor cores (`mma.sync`, online softmax) for prefill.
 - **Transformer ops:** RMSNorm, RoPE, attention with a KV cache, SiLU-gated MLP, embedding, and fused versions
   of them for decoding.
 - **Weights:** fp16 or bf16 storage with fp32 accumulation.
@@ -94,6 +96,14 @@ in the default mode and from 37.97 to 25.42 ms with `wmma`, with bitwise identic
 default mode). At 32 tokens and below there was no difference beyond the spread.
 [Details](docs/benchmarks.md#shared-k-and-v-loads-in-attention).
 
+After that, attention was still 11.3 of 25.4 ms in a Nsight Systems trace of a 512-token `wmma` prefill, while the
+matmuls had little room left: 150 large matmuls took 9.89 ms with the WMMA kernel and 8.56 ms with cuBLAS bf16
+(one program, same inputs). So the next step was a flash-style attention kernel on tensor cores, used together
+with `wmma`. In a before/after run (`bench_decode.exe --dtype bf16`, median of 7 alternated rounds) a 512-token
+prefill in `wmma` mode went from 25.63 to 15.45 ms, and 1024 tokens from 69.25 to 30.12 ms. At 32 tokens nothing
+changed, and the default mode is untouched (its timings stayed the same).
+[Details](docs/benchmarks.md#tensor-core-attention).
+
 ## How correctness is established
 
 - Every kernel has a CPU reference implementation.
@@ -104,14 +114,15 @@ default mode). At 32 tokens and below there was no difference beyond the spread.
 - CUDA Graph against the eager path in fp32, fp16 and bf16: the test requires bitwise identical K/V caches and
   logits within 1e-6 relative difference.
 - Bugs were injected on purpose (mutation checks) to confirm that the tests actually fail.
-- There are 170 tests, including comparisons against PyTorch.
+- There are 178 tests, including comparisons against PyTorch.
 
-The opt-in `--prefill-matmul wmma` mode is not expected to match: it rounds activations to bf16. Compared with
-PyTorch (fp32) on one 497-token text, it kept the same most likely next token at 492 of 497 positions (the
-default: 497 of 497). The largest logit difference at 17 sampled positions was 0.79. For this comparison
-`lm_head` also ran on tensor cores; in generation it does not. The mode saved 31-33% of prefill time at 32 to
-512 tokens (`bench_decode.exe --dtype bf16`, median of 7 alternated rounds, before the shared attention change). One text and three short prompts do
-not show that output stays the same on other input.
+The opt-in `--prefill-matmul wmma` mode is not expected to match: it rounds the matmul activations to bf16, and
+its attention rounds Q, K, V and the softmax weights to bf16. Compared with PyTorch (fp32) on one 497-token
+text, it kept the same most likely next token at 493 of 497 positions (the default: 497 of 497). The largest
+logit difference at 17 sampled positions was 0.79. For this comparison `lm_head` also ran on tensor cores; in
+generation it does not. The mode saved 31% of prefill time at 32 tokens, 40% at 128, 64% at 512 and 70% at 1024
+(`bench_decode.exe --dtype bf16`, median of 7 alternated rounds). One text and three short prompts do not show
+that output stays the same on other input.
 [Speed and accuracy tables](docs/tensor-core-prefill.md).
 
 ## Comparison with llama.cpp
@@ -149,8 +160,10 @@ in tok/s, min to max in parentheses.
 
 None of these has been tried yet.
 
-- **Prefill, the largest known gap.** The WMMA kernel is simple. To try: `mma.sync` and `ldmatrix` in PTX, and a
-  better tile choice for short prompts.
+- **Prefill in the default mode.** It does not use tensor cores and stays well behind llama.cpp (see the table).
+  The `wmma` mode closes the gap at the price of bf16 rounding. A hand-written `mma.sync` GEMM has little room:
+  cuBLAS bf16 took 13% less time than the WMMA kernel on the model's matmuls. Short prompts gain least from
+  `wmma` (31% at 32 tokens); the reason was not investigated.
 - **Decode.** Device-side argmax for greedy decoding (skips the 196 KB logits copy every step, est.
   0.1-0.3 ms), bigger fusions to cut the ~0.9 ms of small-kernel latency, and int8/int4 weights (the quantized
   llama.cpp results suggest a modest gain on a model this small).
@@ -219,7 +232,7 @@ trailers.
 ## Project layout
 
 ```
-src/        kernels and engine (ops.cu, gemv.cu, ops_fused.cu, wmma.cu, lowp.cu, model.cuh, graph.cuh, ...)
+src/        kernels and engine (ops.cu, gemv.cu, ops_fused.cu, wmma.cu, attention_mma.cu, lowp.cu, model.cuh, graph.cuh, ...)
             bench_*.cu, generate_cli.cu, matmul.cu: executables
 tests/      test framework and tests
 tools/      export_reference.py (model + PyTorch reference), chat.py (tokenization + CLI wrapper),

@@ -114,6 +114,54 @@ build before the change and the build with it:
   with 1024 keys it took 17% more, which is why decoding keeps the per-head kernel.
 - The `reg` against `wmma` tables were measured before this change.
 
+### Tensor core attention
+
+Used with `--prefill-matmul wmma` ([src/attention_mma.cu](../src/attention_mma.cu)). One block takes 32 query
+tokens and the three query heads of one KV head. Per step of 64 keys it computes S = Q.K^T and O += P.V with
+`mma.sync.m16n8k16` (bf16 inputs, fp32 accumulation), with an online softmax, so the score matrix is never stored
+and there is no shared-memory limit on the number of keys. Q, K, V and P are rounded to bf16. It runs for more than
+4 query rows with a host-known position, head size 64 and three query heads per KV head; the default mode,
+decoding and the CUDA Graph keep the other kernels.
+
+**Why attention first.** A Nsight Systems trace of a 512-token `wmma` prefill (25.3 ms of GPU time) showed the scalar
+attention at 11.3 ms (45%) and the WMMA matmuls at 10.9 ms (43%). Before writing a new GEMM, the 150 large
+matmuls of the 30 layers at 512 tokens were timed in one program: 9.89 ms (9.66-10.70) with the WMMA kernel and
+8.56 ms (7.35-8.88) with cuBLAS bf16, median of 7 rounds. So a perfect GEMM could save about 1.3 ms of 25.4, and
+the GEMM was left alone.
+
+**Kernel alone** (standalone harness: 30 calls, as for the 30 layers; median of 7 rounds alternating the variants,
+min-max in parentheses; random inputs; ms). The tensor core column is the kernel as it is in the library:
+
+| Prompt tokens | scalar attention | tensor core attention |
+|---|---|---|
+| 32 | 0.45 (0.38-0.61) | 0.53 (0.41-0.58) |
+| 128 | 1.27 (1.25-3.41) | 0.51 (0.42-1.75) |
+| 512 | 11.38 (11.34-11.39) | 1.39 (1.37-1.62) |
+| 1024 | 41.95 (40.23-42.29) | 3.61 (3.42-3.77) |
+
+At 32 tokens the ranges overlap: there is no difference. Blocks of 16 and of 64 queries were tried too; 32 was
+the fastest at 512 tokens (1.39 against 1.62 ms for both others), while 16 was 5% faster at 1024.
+
+**In the model.** One prefill in ms, `bench_decode.exe --dtype bf16`, median (min-max) of 7 rounds that rotated
+four builds: the commit before the kernel (`ffffd6c`) and the one with it (`bcc0cf1`), each in both modes:
+
+| Prompt tokens | `reg` before | `reg` after | `wmma` before | `wmma` after |
+|---|---|---|---|---|
+| 32 | 11.10 (11.01-12.77) | 11.03 (11.00-11.77) | 7.54 (7.47-7.61) | 7.57 (7.49-7.97) |
+| 128 | 14.35 (14.28-14.73) | 14.31 (14.26-14.34) | 9.75 (9.34-9.94) | 8.53 (8.46-9.15) |
+| 512 | 42.65 (42.36-46.57) | 42.54 (42.27-43.04) | 25.63 (25.29-26.15) | 15.45 (15.30-15.64) |
+| 1024 | 103.06 (93.66-106.76) | 100.70 (94.35-106.70) | 69.25 (66.14-74.59) | 30.12 (30.09-31.03) |
+
+- `reg` is the same code before and after; its columns show the run-to-run spread (up to 13% at 1024 tokens).
+- The 512-token `wmma` prefill is 40% faster, the 1024-token one 57%. At 32 tokens there is no difference.
+- Accuracy against PyTorch on the 497-token text: same most likely token at 493 of 497 positions (492 before), largest
+  logit difference 0.79 (0.79 before). Against a double-precision CPU reference on bf16-rounded inputs the kernel's
+  relative L2 error is about 1.5e-3 (the test limit is 4e-3).
+- Eight tests cover it, including NaN after the cached keys, writes past the output, causality, and that a prefill
+  with a cache equals the matching rows of a full one bit for bit. Six injected bugs (no causal mask, no zero
+  fill past the keys, no row guard on the output, a wrong `ldmatrix` offset, no rescaling of the accumulator, a
+  key tile skipped too early) each made them fail.
+
 ## Matmul benchmark (fp32, GFLOPS)
 
 | N | naive | tiled | reg (4x4) | cuBLAS |
