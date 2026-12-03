@@ -6,16 +6,17 @@ Details behind the numbers in the [README](../README.md). GPU: NVIDIA GeForce RT
 
 llama.cpp build `b12728` (official Windows CUDA 13.5 binary) with GGUF files from
 [ggml-org/SmolLM2-135M-GGUF](https://huggingface.co/ggml-org/SmolLM2-135M-GGUF). Median of 7 rounds in
-tok/s, min to max in parentheses. Decode is 128 single-token steps. Measured on 2026-11-27 at commit `c34f5a2`.
+tok/s, min to max in parentheses. Decode is 128 single-token steps. Measured on 2026-12-03 at commit `bcc0cf1`
+(one run of the script, all configurations alternated; the raw output is not in the repository).
 
-| Engine | Decode | Prefill, 128 tokens | Prefill, 512 tokens |
-|---|---|---|---|
-| **MiniInfer bf16** (CUDA Graph for decode) | **446** (418-455) | 8,945 (8,914-8,957) | 12,067 (11,924-12,107) |
-| MiniInfer bf16, no graph | 356 (332-373) | | |
-| MiniInfer bf16, `wmma` prefill (rounds activations to bf16) | | 13,734 (13,142-13,793) | 20,229 (19,343-20,293) |
-| llama.cpp BF16 | 387 (376-394) | 14,108 (12,854-14,951) | **25,876** (25,120-26,185) |
-| llama.cpp Q8_0 | 460 (450-479) | 12,251 (9,752-13,026) | 27,348 (25,784-28,446) |
-| llama.cpp Q4_K_M | 445 (433-462) | 10,586 (9,619-10,846) | 25,637 (24,725-26,659) |
+| Engine | Decode | Prefill, 32 tokens | Prefill, 128 tokens | Prefill, 512 tokens | Prefill, 1024 tokens |
+|---|---|---|---|---|---|
+| MiniInfer bf16 (CUDA Graph for decode) | 398 (372-448) | 2,891 (2,730-2,909) | 8,725 (8,625-8,989) | 12,073 (11,877-12,107) | 10,150 (9,587-10,920) |
+| MiniInfer bf16, no graph | 346 (318-365) | | | | |
+| MiniInfer bf16, `wmma` prefill (matmul and attention on tensor cores, bf16 rounding) | | 4,194 (3,951-4,284) | 14,936 (13,974-15,094) | **33,225** (32,737-33,442) | **33,997** (33,629-34,065) |
+| llama.cpp BF16 | 369 (348-373) | 3,593 (2,491-4,053) | 10,802 (10,144-14,230) | 22,857 (20,978-23,514) | 23,087 (22,613-24,157) |
+| llama.cpp Q8_0 | 440 (422-478) | 3,789 (3,658-4,093) | 11,512 (6,374-11,914) | 23,910 (19,794-24,783) | 24,278 (22,148-25,220) |
+| llama.cpp Q4_K_M | 460 (431-474) | 3,352 (3,011-3,873) | 10,183 (9,023-10,521) | 22,439 (14,445-23,425) | 23,284 (22,423-23,847) |
 
 **Method.** [tools/compare_llamacpp.py](../tools/compare_llamacpp.py) alternates the engines, rotating the order
 each round, so thermal and clock drift of the laptop GPU affects all of them. Both sides report the *mean*
@@ -25,31 +26,39 @@ llama.cpp BF16 was identical on 3 prompts of 60 tokens each.
 
 **How to read it.**
 
-- The decode lead is **not** evidence that this engine is better than llama.cpp. MiniInfer is hard-wired for
-  one architecture and replays one CUDA Graph; llama.cpp is a general engine that supports many
-  architectures and backends. Without the graph, MiniInfer is slower than llama.cpp BF16 (356 vs 387). Even
-  with the graph, llama.cpp Q8_0 has a higher median (460 vs 446, the ranges overlap), and Q4_K_M (445) is level
-  with MiniInfer.
-- Prefill is the weak side. At 512 tokens llama.cpp BF16 is 2.1x faster than the default mode and 1.3x faster
-  than `wmma`.
-- At 128 tokens llama.cpp BF16 ranged from 12,854 to 14,951 tok/s in this run and is 1.6x faster than the default
-  mode. The `wmma` median (13,734) is inside that range, so it does not show which engine is faster. This column
-  has been unstable: in one earlier run llama.cpp BF16 ranged from 6,932 to 13,075 tok/s.
-- The `wmma` row is not the same computation as the default: it rounds activations to bf16 (see
-  [tensor-core-prefill.md](tensor-core-prefill.md) for what that changes). How llama.cpp rounds its activations was not
-  checked.
-- Compare numbers only within one run. With the same llama.cpp build, four runs of the script gave llama.cpp
-  BF16 prefill medians of 23,017, 26,873, 23,132 and 25,876 tok/s at 512 tokens. The cause is not known.
+- Decode: with the graph, the MiniInfer median (398) is 1.08x the llama.cpp BF16 median (369), but the ranges
+  overlap (372-448 against 348-373), so this run does not show a difference. The run of 2026-11-27 gave 446
+  against 387, a bigger lead; the MiniInfer median differed by 12% between the two runs (a run of
+  `bench_decode` alone gives about 455). The medians of llama.cpp Q8_0 (440) and Q4_K_M (460) are higher than
+  MiniInfer's. Without the graph, MiniInfer is slower than llama.cpp BF16 (346 vs 369). Even a clear decode lead
+  would **not** be evidence that this engine is better than llama.cpp: MiniInfer is hard-wired for one
+  architecture and replays one CUDA Graph; llama.cpp is a general engine that supports many architectures and
+  backends.
+- Prefill, default mode: llama.cpp BF16 is faster at every length. At 512 tokens it is 1.9x faster (22,857 against
+  12,073) and the ranges do not overlap; at 128 tokens 1.2x, also without overlap.
+- Prefill, `wmma` mode: at 512 and 1024 tokens its median is 1.45x and 1.47x that of llama.cpp BF16, and the
+  ranges do not overlap (32,737 against at most 23,514; 33,629 against at most 24,157). At 128 tokens the median
+  is 1.38x higher but the ranges overlap (13,974 against up to 14,230), and at 32 tokens too (3,951 against up to
+  4,053), so this run does not show which is faster there. An earlier run of the same code that included only
+  llama.cpp BF16 (lengths 32, 128, 512 and 1024, 7 rounds) gave non-overlapping ranges at all four lengths, with
+  22,828 for llama.cpp at 512 tokens; the two runs differ in what llama.cpp reached at 128 tokens (10,802 and
+  13,343).
+- The `wmma` row is not the same computation as the default: it rounds the matmul activations and, in the
+  attention, Q, K, V and the softmax weights to bf16 (see [tensor-core-prefill.md](tensor-core-prefill.md) for what
+  that changes). How llama.cpp rounds its activations was not checked.
+- Compare numbers only within one run. With the same llama.cpp build, six runs of the script gave llama.cpp
+  BF16 prefill medians of 23,017, 26,873, 23,132, 25,876, 22,828 and 22,857 tok/s at 512 tokens. The cause is not
+  known.
 - Not identical settings: llama.cpp ran with its defaults, which store the KV cache in fp16 (MiniInfer uses
   fp32) and keep the token embedding lookup on the CPU.
-- Quantized llama.cpp is only 15-19% faster than its own bf16 in decode here, although the weights are much
+- Quantized llama.cpp is only 19-25% faster than its own bf16 in decode here, although the weights are much
   smaller. For a model this small, memory bandwidth is not the only limit.
 - One laptop GPU, Windows, one tiny model. Do not extrapolate to larger models or batched serving.
 
 To reproduce:
 
 ```
-.venv\Scripts\python.exe tools\compare_llamacpp.py --mini-wmma --llama-bench <path>\llama-bench.exe ^
+.venv\Scripts\python.exe tools\compare_llamacpp.py --mini-wmma --prefill 32 128 512 1024 --llama-bench <path>\llama-bench.exe ^
   --gguf <path>\SmolLM2-135M-BF16.gguf --gguf <path>\SmolLM2-135M-Q8_0.gguf --gguf <path>\SmolLM2-135M-Q4_K_M.gguf
 ```
 

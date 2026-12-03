@@ -95,8 +95,11 @@ PyTorch: top-1 493 of 497 positions (492 before), largest logit difference 0.79 
 | 512 | 33312 (33139 - 33355) | 22828 (20022 - 25859) |
 | 1024 | 33975 (33333 - 34031) | 22906 (20579 - 24902) |
 
-The primary criterion of section 7 is met: at every length the ranges do not overlap. Phase 2 is skipped. Limits of
-this claim: one laptop GPU, one small model, one llama.cpp build; MiniInfer's wmma mode rounds Q, K, V, softmax
+The primary criterion of section 7 (512 tokens) is met: the ranges do not overlap there or at 1024 tokens. At 32
+and 128 tokens they did not overlap in this run, but they did in a second, full run with Q8_0 and Q4_K_M added
+(`wmma` 14,936 (13,974 - 15,094) against llama.cpp BF16 10,802 (10,144 - 14,230) at 128 tokens; 4,194 (3,951 - 4,284)
+against 3,593 (2,491 - 4,053) at 32), so the short lengths are not settled. The second run is the one in the README.
+Phase 2 is skipped. Limits of this claim: one laptop GPU, one small model, one llama.cpp build; MiniInfer's wmma mode rounds Q, K, V, softmax
 weights and activations to bf16, and I did not check what llama.cpp rounds internally. Raw output is not in the
 repository.
 
