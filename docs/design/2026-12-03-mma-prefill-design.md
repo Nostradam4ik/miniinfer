@@ -1,6 +1,11 @@
 # Design: a faster prefill with `mma.sync` and a tensor core attention
 
-Date: 2026-12-03. Status: **draft, not approved.**
+Date: 2026-12-03. Status: **approved.**
+
+**Note (2026-12-03, after phase 1).** The order of work changed: the tensor core attention came first and the GEMM
+(phase 2) is skipped, for the reasons in section 6. So goal 1 of section 3 is not done, and "GEMM first" in section 4
+is not what happened. Sections 1, 3 and 4 are kept as written before the measurements; the prefill gap described in
+section 1 is the state before this work. The results are in section 6.
 
 ## 1. Intent
 
