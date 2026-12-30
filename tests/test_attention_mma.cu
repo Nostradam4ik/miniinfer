@@ -83,10 +83,8 @@ TEST(attention_mma_matches_rounded_cpu_reference) {
 }
 
 // The cache holds more rows than the keys in use, and what lies past them can be anything: NaN there must not reach
-// the output (0 * NaN is NaN, so the kernel must not multiply by an unread value). The same for q, and nothing may be
-// written past the output.
-TEST(attention_mma_ignores_and_preserves_memory_around_its_data) {
-    const size_t kPad = 20000;
+// the output (0 * NaN is NaN, so masking a key by a zero weight would not be enough: it must not be loaded).
+TEST(attention_mma_ignores_cache_rows_past_the_keys) {
     for (int T : {5, 33, 70}) {
         const int off = 20, S = off + T + 40;  // 40 rows of the cache are unused
         const std::vector<float> q = uniform_values(static_cast<size_t>(T) * H * HD, 11, 1.f);
@@ -103,8 +101,8 @@ TEST(attention_mma_ignores_and_preserves_memory_around_its_data) {
     }
 }
 
-// Nothing is written past the output (NaN-free poison: all bits set, so a write changes it), and the keys and
-// queries are read only inside their data (NaN after them would show up in the result).
+// Nothing is written past the output. The padding has all bits set, so a write is very likely to change it.
+// Reads of q past row T are not covered: the results of those rows are never written, so they cannot show up.
 TEST(attention_mma_does_not_write_out_of_bounds) {
     const size_t kPad = 20000;
     for (int T : {5, 33, 70}) {
