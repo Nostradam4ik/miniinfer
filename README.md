@@ -233,6 +233,11 @@ the same project knowledge to coding agents ([CLAUDE.md](CLAUDE.md) points to it
 clang-format and ruff. Parts of this project were developed with AI assistance (Claude Code); see the commit
 trailers.
 
+## Learn from this project
+
+[docs/practice.md](docs/practice.md) has a reading path through the kernels, seven bugs to plant and find with the
+tests, and a mock GPU programming interview with answers.
+
 ## Project layout
 
 ```
@@ -241,7 +246,7 @@ src/        kernels and engine (ops.cu, gemv.cu, ops_fused.cu, wmma.cu, attentio
 tests/      test framework and tests
 tools/      export_reference.py (model + PyTorch reference), chat.py (tokenization + CLI wrapper),
             compare_llamacpp.py (benchmark against llama.cpp), record_demo.py (the GIF above, needs ffmpeg)
-docs/       benchmark details, tensor core prefill, design documents
+docs/       benchmark details, tensor core prefill, practice guide, design documents
 ```
 
 ## License
